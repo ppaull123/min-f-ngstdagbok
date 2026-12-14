@@ -194,6 +194,75 @@
     });
   }
 
+  // ===== Platsfältet och positionskartan hänger ihop =====
+  // Skriver man t.ex. "Stockholm" i platsfältet zoomar kartan dit. Klickar man på kartan när
+  // platsfältet är tomt fylls ortnamnet i. Namnen slås upp hos OpenStreetMaps gratistjänst
+  // Nominatim (ingen nyckel behövs). Sökningen väntar tills man slutat skriva, så att vi
+  // håller oss inom tjänstens gräns på en fråga per sekund.
+  const NOMINATIM = 'https://nominatim.openstreetmap.org';
+  const platsInput = document.getElementById('plats');
+  let platsTimer = null;
+  let platsFraga = 0;          // bara svaret på den senaste frågan används
+  let platsAutoifylld = false; // true = appen fyllde i namnet, då får ett nytt klick byta det
+
+  function hamtaJson(url) {
+    if (typeof fetch !== 'function') return Promise.resolve(null);
+    return fetch(url, { headers: { Accept: 'application/json' } })
+      .then(function (svar) { return svar.ok ? svar.json() : null; })
+      .catch(function () { return null; });
+  }
+
+  function zoomaTillPlats() {
+    const text = platsInput.value.trim();
+    if (text.length < 2 || !positionKarta) return;
+    const fraga = ++platsFraga;
+    hamtaJson(NOMINATIM + '/search?format=jsonv2&limit=1&accept-language=sv&q=' + encodeURIComponent(text))
+      .then(function (svar) {
+        if (fraga !== platsFraga || !svar || !svar.length) return;
+        const traff = svar[0];
+        if (traff.boundingbox) {
+          const bb = traff.boundingbox.map(Number); // [syd, nord, väst, öst]
+          positionKarta.fitBounds([[bb[0], bb[2]], [bb[1], bb[3]]], { maxZoom: 12 });
+        } else {
+          positionKarta.setView([Number(traff.lat), Number(traff.lon)], 11);
+        }
+        if (!latInput.value) {
+          positionVarde.textContent = 'Kartan visar ' + text + ' – klicka för att välja exakt position';
+        }
+      });
+  }
+
+  function fyllPlatsFranKarta(lat, lng) {
+    if (!platsInput) return;
+    // Skriv aldrig över det som användaren själv har skrivit
+    if (platsInput.value.trim() && !platsAutoifylld) return;
+    const fraga = ++platsFraga;
+    hamtaJson(NOMINATIM + '/reverse?format=jsonv2&zoom=10&accept-language=sv&lat=' + lat + '&lon=' + lng)
+      .then(function (svar) {
+        if (fraga !== platsFraga || !svar) return;
+        if (platsInput.value.trim() && !platsAutoifylld) return; // användaren hann skriva något
+        const namn = svar.name || String(svar.display_name || '').split(',')[0];
+        if (!namn) return;
+        platsInput.value = namn;
+        platsAutoifylld = true;
+      });
+  }
+
+  if (platsInput) {
+    platsInput.addEventListener('input', function () {
+      platsAutoifylld = false;
+      clearTimeout(platsTimer);
+      platsTimer = setTimeout(zoomaTillPlats, 800);
+    });
+    // Enter i platsfältet söker direkt i stället för att skicka formuläret
+    platsInput.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      clearTimeout(platsTimer);
+      zoomaTillPlats();
+    });
+  }
+
   function skapaPositionKarta() {
     if (positionKarta) return;
     positionKarta = L.map('position-karta').setView(SVERIGE, 4);
@@ -210,6 +279,7 @@
 
     positionKarta.on('click', function (e) {
       sattPosition(e.latlng.lat, e.latlng.lng);
+      fyllPlatsFranKarta(e.latlng.lat, e.latlng.lng);
     });
   }
 

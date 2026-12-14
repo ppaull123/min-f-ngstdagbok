@@ -61,7 +61,7 @@ function fakeLeaflet() {
     return L;
 }
 
-function setup({ cards = [], drawerOpen = false, editing = false, confirmAnswer = true } = {}) {
+function setup({ cards = [], drawerOpen = false, editing = false, confirmAnswer = true, fetch } = {}) {
     const document = { listeners: {}, activeElement: null };
     document.addEventListener = (type, callback) => { document.listeners[type] = callback; };
     const el = (dataset) => { const e = element(dataset); e.document = document; return e; };
@@ -81,7 +81,7 @@ function setup({ cards = [], drawerOpen = false, editing = false, confirmAnswer 
 
     const byId = {
         karta: el({}), drawer, lat: el(), lng: el(), "position-varde": el(),
-        bild: Object.assign(el(), { files: [] }), dropzone: el(), "bild-preview": el()
+        bild: Object.assign(el(), { files: [] }), dropzone: el(), "bild-preview": el(), plats: el()
     };
     document.getElementById = (id) => byId[id];
     const lists = {
@@ -96,7 +96,7 @@ function setup({ cards = [], drawerOpen = false, editing = false, confirmAnswer 
     const L = fakeLeaflet();
     runInNewContext(readFileSync("src/main/resources/static/js/karta.js", "utf8"), {
         document, window, L, navigator: { platform: "Win32" },
-        setTimeout: (fn) => fn(), clearTimeout() {}, URL: { createObjectURL: () => "blob:x" }
+        setTimeout: (fn) => fn(), clearTimeout() {}, URL: { createObjectURL: () => "blob:x" }, fetch
     });
     return { document, window, L, fangstKort, oppna, stang, forstaFalt, sparaKnapp, drawer, raderaForm, byId };
 }
@@ -199,4 +199,54 @@ test("radering måste bekräftas", () => {
     const e2 = { prevented: false, preventDefault() { this.prevented = true; } };
     ok.raderaForm.listeners.submit(e2);
     assert.equal(e2.prevented, false);
+});
+
+/** Låtsas-fetch som svarar med givet JSON och sparar vilka adresser som anropades. */
+function fakeFetch(json) {
+    const anrop = [];
+    const fetch = (url) => { anrop.push(url); return Promise.resolve({ ok: true, json: () => Promise.resolve(json) }); };
+    return { fetch, anrop };
+}
+const vanta = () => new Promise((r) => setImmediate(r));
+
+test("att skriva en plats zoomar positionskartan dit", async () => {
+    const f = fakeFetch([{ lat: "59.33", lon: "18.07", boundingbox: ["59.2", "59.4", "17.9", "18.2"] }]);
+    const ui = setup({ fetch: f.fetch });
+    ui.oppna.listeners.click();
+    ui.byId.plats.value = "Stockholm";
+    ui.byId.plats.listeners.input();
+    await vanta();
+    assert.match(f.anrop[0], /\/search\?.*q=Stockholm/);
+    assert.equal(JSON.stringify(ui.L.maps[1].fitted), "[[59.2,17.9],[59.4,18.2]]");
+    assert.match(ui.byId["position-varde"].textContent, /Stockholm/);
+});
+
+test("Enter i platsfältet skickar inte formuläret", () => {
+    const ui = setup({ fetch: fakeFetch([]).fetch });
+    ui.oppna.listeners.click();
+    ui.byId.plats.value = "Hjo";
+    const e = { key: "Enter", prevented: false, preventDefault() { this.prevented = true; } };
+    ui.byId.plats.listeners.keydown(e);
+    assert.equal(e.prevented, true);
+});
+
+test("klick på kartan fyller i platsnamnet om fältet är tomt", async () => {
+    const f = fakeFetch({ name: "Hjo", display_name: "Hjo, Hjo kommun, Sverige" });
+    const ui = setup({ fetch: f.fetch });
+    ui.oppna.listeners.click();
+    ui.L.maps[1].listeners.click({ latlng: { lat: 58.3, lng: 14.28 } });
+    await vanta();
+    assert.match(f.anrop[0], /\/reverse\?.*lat=58\.3&lon=14\.28/);
+    assert.equal(ui.byId.plats.value, "Hjo");
+});
+
+test("klick på kartan skriver inte över en plats som användaren skrivit", async () => {
+    const f = fakeFetch({ name: "Hjo" });
+    const ui = setup({ fetch: f.fetch });
+    ui.oppna.listeners.click();
+    ui.byId.plats.value = "Min hemliga plats";
+    ui.L.maps[1].listeners.click({ latlng: { lat: 58.3, lng: 14.28 } });
+    await vanta();
+    assert.equal(f.anrop.length, 0);
+    assert.equal(ui.byId.plats.value, "Min hemliga plats");
 });
